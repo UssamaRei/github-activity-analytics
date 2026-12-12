@@ -116,7 +116,9 @@ def main():
             .option("subscribe", os.getenv("KAFKA_TOPIC", "github_events"))
             .option("startingOffsets", "earliest")
             .option("failOnDataLoss", "true")
-            .option("maxOffsetsPerTrigger", "1000")
+            # Must outpace the producer (about 350 events/s on a laptop), or Airflow's
+            # 150 s Bronze wait expires on a complete hour. 1000 allowed only 200/s.
+            .option("maxOffsetsPerTrigger", os.getenv("BRONZE_MAX_OFFSETS_PER_TRIGGER", "10000"))
             .load()
         )
         # A text sink preserves the source JSON. A JSON sink would wrap/escape it.

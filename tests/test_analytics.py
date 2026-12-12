@@ -1,12 +1,17 @@
+import contextlib
 import importlib.util
+import io
 import json
 import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
 
 from analytics.fixtures import CLUSTER_PROFILES, REPOS_PER_PROFILE, SILVER_COLUMNS, cluster_fixture_rows, load_silver_rows
-from analytics.language_metrics import UNKNOWN, LanguageCache, TemporaryLookupError
+from analytics.language_metrics import (UNKNOWN, LanguageCache, TemporaryLookupError, coverage_report, fetch_graphql,
+                                        fetch_languages)
 
 HAS_SPARK = importlib.util.find_spec("pyspark") is not None
 
@@ -32,50 +37,143 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(len({row["repo_name"] for row in first}), len(CLUSTER_PROFILES) * REPOS_PER_PROFILE)
 
 
-class LanguageCacheTests(unittest.TestCase):
-    """No network: the GitHub API call is replaced by a fake."""
+def found(language):
+    return {"status": "found", "language": language}
 
-    def make_cache(self, folder, answers):
+
+class LanguageCacheTests(unittest.TestCase):
+    """No network: the GitHub API is replaced by a fake."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "cache.json"
+        self.use_token("")
+
+    def use_token(self, value):
+        patcher = patch.dict("os.environ", {"GITHUB_TOKEN": value})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def make_cache(self, answers, **kwargs):
         calls = []
 
-        def fake_fetch(repo, token):
-            calls.append(repo)
-            answer = answers[repo]
-            if isinstance(answer, Exception):
-                raise answer
-            return answer
+        def fake_fetch(repos, token):
+            calls.append(list(repos))
+            for repo in repos:
+                if isinstance(answers.get(repo), Exception):
+                    raise answers[repo]
+            return {repo: answers[repo] for repo in repos if repo in answers}
 
-        return LanguageCache(Path(folder) / "cache.json", fetch=fake_fetch), calls
+        return LanguageCache(self.path, fetch=fake_fetch, **kwargs), calls
 
-    def test_known_missing_and_failed_languages(self):
-        with tempfile.TemporaryDirectory() as folder:
-            cache, calls = self.make_cache(folder, {
-                "o/py": "Python", "o/none": None, "o/flaky": TemporaryLookupError("HTTP 503"),
-            })
-            result = cache.resolve(["o/py", "o/none", "o/flaky", "o/py"])
-            cache.save()
-            self.assertEqual(result, {"o/py": "Python", "o/none": UNKNOWN, "o/flaky": UNKNOWN})
-            self.assertEqual(sorted(calls), ["o/flaky", "o/none", "o/py"])
-            saved = json.loads((Path(folder) / "cache.json").read_text(encoding="utf-8"))
-            # Temporary failures are not cached, so they are retried next run.
-            self.assertEqual(set(saved), {"o/py", "o/none"})
+    def test_every_unknown_has_a_reason(self):
+        cache, _calls = self.make_cache({
+            "o/py": found("Python"), "o/docs": {"status": "no_language", "language": None},
+            "o/gone": {"status": "not_found", "language": None}, "o/flaky": TemporaryLookupError("HTTP 503"),
+        })
+        result = cache.resolve(["o/pr", "o/py", "o/docs", "o/gone", "o/flaky", "o/late"],
+                               embedded={"o/pr": "Go"}, max_requests=4)
+        self.assertEqual(result, {"o/pr": "Go", "o/py": "Python", "o/docs": UNKNOWN,
+                                  "o/gone": UNKNOWN, "o/flaky": UNKNOWN, "o/late": UNKNOWN})
+        self.assertEqual(cache.outcomes, {"o/pr": "event_payload", "o/py": "found", "o/docs": "no_language",
+                                          "o/gone": "not_found", "o/flaky": "failed", "o/late": "skipped"})
+        cache.save()
+        # Failures and skips are not cached, so they are retried next run.
+        self.assertEqual(set(json.loads(self.path.read_text(encoding="utf-8"))), {"o/py", "o/docs", "o/gone"})
 
     def test_cache_hit_makes_no_request_and_offline_mode(self):
-        with tempfile.TemporaryDirectory() as folder:
-            cache, calls = self.make_cache(folder, {"o/py": "Python", "o/new": "Go"})
-            cache.resolve(["o/py"])
-            cache.save()
-            again, calls_again = self.make_cache(folder, {})
-            self.assertEqual(again.resolve(["o/py"]), {"o/py": "Python"})
-            self.assertEqual(again.resolve(["o/new"], allow_fetch=False), {"o/new": UNKNOWN})
-            self.assertEqual(calls_again, [])
+        first, _calls = self.make_cache({"o/py": found("Python")})
+        first.resolve(["o/py"])
+        first.save()
+        again, calls = self.make_cache({})
+        self.assertEqual(again.resolve(["o/py", "o/new"], allow_fetch=False), {"o/py": "Python", "o/new": UNKNOWN})
+        self.assertEqual((calls, again.outcomes["o/new"], again.stop_reason), ([], "skipped", "offline"))
 
-    def test_max_requests_limits_api_calls(self):
-        with tempfile.TemporaryDirectory() as folder:
-            cache, calls = self.make_cache(folder, {"a/1": "C", "a/2": "C", "a/3": "C"})
-            result = cache.resolve(["a/1", "a/2", "a/3"], max_requests=2)
-            self.assertEqual(len(calls), 2)
-            self.assertEqual(list(result.values()).count(UNKNOWN), 1)
+    def test_negative_answers_expire_and_ambiguous_old_entries_are_rechecked(self):
+        now = datetime(2026, 12, 12, tzinfo=timezone.utc)
+        self.path.write_text(json.dumps({
+            "o/recent": {"status": "no_language", "language": None, "fetched_at": "2026-12-01T00:00:00+00:00"},
+            "o/stale": {"status": "not_found", "language": None, "fetched_at": "2026-10-01T00:00:00+00:00"},
+            "o/v02-null": {"language": None, "fetched_at": "2026-12-01T00:00:00+00:00"},
+            "o/v02-java": {"language": "Java", "fetched_at": "2026-11-24T00:00:00+00:00"},
+        }), encoding="utf-8")
+        cache, calls = self.make_cache({"o/stale": found("C"), "o/v02-null": found("Go")}, now=now)
+        result = cache.resolve(["o/recent", "o/stale", "o/v02-null", "o/v02-java"])
+        self.assertEqual(calls, [["o/stale"], ["o/v02-null"]])
+        self.assertEqual(result, {"o/recent": UNKNOWN, "o/stale": "C", "o/v02-null": "Go", "o/v02-java": "Java"})
+
+    def test_budget_goes_to_repos_in_given_priority_order(self):
+        cache, calls = self.make_cache({"z/busy": found("Rust"), "a/quiet": found("C")})
+        self.assertEqual(cache.resolve(["z/busy", "a/quiet"], max_requests=1), {"z/busy": "Rust", "a/quiet": UNKNOWN})
+        self.assertEqual(calls, [["z/busy"]])  # not alphabetical
+        self.assertIn("request budget", cache.stop_reason)
+
+    def test_time_budget_stops_lookups(self):
+        cache, calls = self.make_cache({})
+        cache.resolve(["a/1"], max_seconds=0)
+        self.assertEqual((calls, cache.outcomes["a/1"]), ([], "skipped"))
+
+    def test_token_batches_one_hundred_repositories_per_request(self):
+        self.use_token("test-token")
+        repos = [f"o/r{n}" for n in range(250)]
+        cache, calls = self.make_cache({repo: found("C") for repo in repos})
+        cache.resolve(repos)
+        self.assertEqual([len(batch) for batch in calls], [100, 100, 50])
+
+    def test_rate_limit_and_repeated_failures_stop_further_lookups(self):
+        cache, calls = self.make_cache({"a/1": TemporaryLookupError("HTTP 403", stop=True), "a/2": found("Go")})
+        cache.resolve(["a/1", "a/2"])
+        self.assertEqual((calls, cache.outcomes), ([["a/1"]], {"a/1": "failed", "a/2": "skipped"}))
+        down = TemporaryLookupError("HTTP 503")
+        cache, calls = self.make_cache({f"a/{n}": down for n in range(9)})
+        cache.resolve([f"a/{n}" for n in range(9)])
+        self.assertEqual(len(calls), 3)
+
+    def test_corrupt_cache_is_set_aside(self):
+        self.path.write_text('{"o/py": {"langu', encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            cache, _calls = self.make_cache({"o/py": found("Python")})
+        self.assertEqual(cache.resolve(["o/py"]), {"o/py": "Python"})
+        self.assertTrue(self.path.with_suffix(".corrupt").exists())
+
+    def test_malformed_names_are_never_sent_to_the_api(self):
+        cache, calls = self.make_cache({})
+        self.assertEqual(cache.resolve(["/", 'o/"){viewer{login}}']), {"/": UNKNOWN, 'o/"){viewer{login}}': UNKNOWN})
+        self.assertEqual(calls, [])
+
+
+class GitHubApiTests(unittest.TestCase):
+    def test_graphql_separates_found_empty_missing_and_errored(self):
+        response = {
+            "data": {"r0": {"primaryLanguage": {"name": "Scala"}}, "r1": {"primaryLanguage": None}, "r2": None, "r3": None},
+            "errors": [{"type": "NOT_FOUND", "path": ["r2"]}, {"type": "SERVICE_UNAVAILABLE", "path": ["r3"]}],
+        }
+        answers = fetch_graphql(["o/a", "o/b", "o/c", "o/d"], "t", request_json=lambda *args: response)
+        self.assertEqual({repo: a["status"] for repo, a in answers.items()},
+                         {"o/a": "found", "o/b": "no_language", "o/c": "not_found"})  # o/d: retry
+
+    def test_graphql_rate_limit_stops(self):
+        with self.assertRaises(TemporaryLookupError) as caught:
+            fetch_graphql(["o/a"], "t", request_json=lambda *args: {"errors": [{"type": "RATE_LIMITED"}]})
+        self.assertTrue(caught.exception.stop)
+
+    def test_http_errors_are_classified(self):
+        def failing(code):
+            return patch("urllib.request.urlopen", side_effect=HTTPError("u", code, "m", {}, io.BytesIO()))
+
+        with failing(404):
+            self.assertEqual(fetch_languages(["o/a"], None)["o/a"]["status"], "not_found")
+        for code, stop in ((401, True), (403, True), (429, True), (502, False)):
+            with failing(code), self.assertRaises(TemporaryLookupError) as caught:
+                fetch_languages(["o/a"], "t")
+            self.assertEqual(caught.exception.stop, stop, code)
+
+    def test_report_counts_events_not_only_repositories(self):
+        report = coverage_report({"big/repo": 8, "s/1": 1, "s/2": 1},
+                                 {"big/repo": "found", "s/1": "not_found", "s/2": "skipped"})
+        self.assertEqual((report["unknown_event_pct"], report["unknown_repositories"]), (20.0, 2))
+        self.assertEqual(report["breakdown"]["skipped"], {"events": 1, "repositories": 1})
 
 
 @unittest.skipUnless(HAS_SPARK, "pyspark not installed")
@@ -157,6 +255,18 @@ class SparkAnalyticsTests(unittest.TestCase):
         self.assertEqual((rows["Python"].event_count, rows["Python"].active_contributors), (4, 3))
         self.assertEqual((rows[UNKNOWN].event_count, rows[UNKNOWN].repo_count), (2, 1))
 
+    def test_embedded_languages_use_the_base_repository_and_latest_event(self):
+        def event(number, repo, language, full_name=None, kind="PullRequestEvent"):
+            payload = {"payload": {"pull_request": {"base": {"repo": {"full_name": full_name or repo, "language": language}}}}}
+            return (str(number), kind, repo, datetime(2025, 1, 1, number), json.dumps(payload))
+
+        silver = self.spark.createDataFrame([
+            event(1, "o/a", "C"), event(2, "o/a", "Rust"), event(3, "o/null", None),
+            event(4, "o/other", "Java", full_name="x/y"), event(5, "o/review", "Go", kind="PullRequestReviewEvent"),
+            event(6, "o/push", "Go", kind="PushEvent"),
+        ], "event_id string, event_type string, repo_name string, created_at timestamp, payload_json string")
+        self.assertEqual(self.languages.embedded_languages(silver), {"o/a": "Rust", "o/review": "Go"})
+
     # --- repository_clusters --------------------------------------------
     def test_features_are_shares_of_events(self):
         rows = {r.repo_name: r for r in self.clusters.repository_features(self.silver).collect()}
@@ -179,6 +289,13 @@ class SparkAnalyticsTests(unittest.TestCase):
         self.assertIn("mostly pushes", label["automation"])
         self.assertIn("many contributors", label["community"])
         self.assertIn("low activity", label["quiet"])
+
+    def test_cluster_label_names_activity_outside_the_three_main_types(self):
+        overall = {"event_count": 2, "active_contributors": 1}
+        means = {"event_count": 2, "active_contributors": 1, "push_share": 0.04, "pr_share": 0.0, "issue_share": 0.0}
+        self.assertIn("mostly other events", self.clusters.describe_cluster(means, overall))
+        means.update(push_share=0.4, pr_share=0.3)
+        self.assertIn("mixed event types", self.clusters.describe_cluster(means, overall))
 
 
 if __name__ == "__main__":

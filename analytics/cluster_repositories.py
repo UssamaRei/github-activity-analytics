@@ -109,7 +109,10 @@ def describe_cluster(means: dict, overall: dict) -> str:
         people = "few contributors"
     shares = {"pushes": means["push_share"], "pull requests": means["pr_share"], "issues": means["issue_share"]}
     top, value = max(shares.items(), key=lambda item: item[1])
-    mix = f"mostly {top}" if value > 0.5 else "mixed event types"
+    if sum(shares.values()) < 0.5:
+        mix = "mostly other events"  # e.g. branch creation, stars, forks, comments
+    else:
+        mix = f"mostly {top}" if value > 0.5 else "mixed event types"
     return f"{activity}, {people}, {mix}"
 
 
