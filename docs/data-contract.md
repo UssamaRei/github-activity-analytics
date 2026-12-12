@@ -106,6 +106,12 @@ original event JSON line, preserving unknown source fields. Re-running can add
 duplicate quarantine entries; it does not increase the current Silver record
 count for the same event IDs.
 
+Silver still rescans all of Bronze, but only upserts **new or changed** events: a
+winner whose `event_id` and `record_order` Silver already holds is the identical
+source line and is skipped. Upserting it again changed nothing but made Hudi rewrite
+whole file groups, which ran out of memory on the second complete hour. As a
+consequence `ingested_at` keeps the time an event version was first written to Silver.
+
 If `/lake/silver/github_events` already contains a table created by the earlier
 unpartitioned contract (with `repo_id` and `ingested_at` precombine), do not point
 the partitioned writer at it and do not delete it. Hudi table partition settings

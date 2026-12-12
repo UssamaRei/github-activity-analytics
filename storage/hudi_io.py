@@ -36,3 +36,21 @@ def read_silver(spark, path):
         .option("hoodie.metadata.enable", "false")
         .load(path)
     )
+
+
+def silver_exists(spark, path):
+    """True once a Hudi table has been created at path."""
+    jvm = spark.sparkContext._jvm
+    timeline = jvm.org.apache.hadoop.fs.Path(path.rstrip("/") + "/.hoodie")
+    return timeline.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration()).exists(timeline)
+
+
+def new_or_changed(winners, current_keys):
+    """Drop winners whose event_id and record_order Silver already holds.
+
+    record_order ends with the SHA-256 of the raw line, so an equal pair means the
+    identical source event: upserting it again changes nothing but forces Hudi to
+    rewrite (merge) the file that holds it. New IDs and newer versions remain.
+    """
+    keys = current_keys.select("event_id", "record_order")
+    return winners.join(keys, ["event_id", "record_order"], "left_anti")

@@ -3,6 +3,7 @@
 import os
 import argparse
 
+from pyspark import StorageLevel
 from pyspark.sql import SparkSession
 from pyspark.sql import Window
 from pyspark.sql.functions import col, current_timestamp, row_number, to_date, to_timestamp, udf
@@ -99,14 +100,35 @@ def main():
             .filter(col("_winner") == 1)
             .drop("_winner")
         )
+        changed_count = 0
         if valid_count:
-            from hudi_io import write_silver
+            from hudi_io import new_or_changed, read_silver, silver_exists, write_silver
 
-            write_silver(winners, silver_path)
+            # Bronze is rescanned in full, so most winners are already in Silver.
+            # Upserting them again rewrites whole file groups (a complete hour took
+            # more than Spark's 768 MB heap), so only new or changed events are sent.
+            current_keys = None
+            if silver_exists(spark, silver_path):
+                current_keys = (
+                    read_silver(spark, silver_path)
+                    .select("event_id", "record_order")
+                    .persist(StorageLevel.DISK_ONLY)
+                )
+                current_keys.count()
+                winners = new_or_changed(winners, current_keys)
+            changes = winners.persist(StorageLevel.DISK_ONLY)
+            changed_count = changes.count()
+            if changed_count:
+                write_silver(changes, silver_path)
+            changes.unpersist()
+            if current_keys is not None:
+                current_keys.unpersist()
 
         print(
             "Silver batch complete: {} valid source rows, {} invalid rows; "
-            "valid records upserted by event_id.".format(valid_count, invalid_count),
+            "{} new or changed events upserted by event_id.".format(
+                valid_count, invalid_count, changed_count
+            ),
             flush=True,
         )
     finally:

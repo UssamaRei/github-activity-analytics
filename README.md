@@ -44,6 +44,10 @@ sample run does not establish full-hour capacity. Growth compares the same hour
 one day earlier: ingest matching hours such as `2025-01-01-15` and `2025-01-02-15`.
 Missing or zero baselines display unavailable growth, not artificial zero growth.
 
+Two complete hours (`2022-01-01-03` and `2022-01-02-03`, 164,944 events) have run
+through all eleven tasks and reached the dashboard; see the
+[full-hour validation](docs/part4-full-hour-validation.md) for timings and memory.
+
 `il05_hourly_pipeline` has the same processing steps and an hourly UTC schedule.
 It starts paused to avoid unexpected downloads; unpause it for automatic ingestion.
 All tasks and retries retain the same source hour.

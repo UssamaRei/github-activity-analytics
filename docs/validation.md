@@ -1,5 +1,16 @@
 # Verification history
 
+## Complete hours through Airflow - 12 December 2026
+
+Two complete GH Archive hours (`2022-01-01-03`, 80,690 events; `2022-01-02-03`,
+84,254 events) ran through all eleven tasks of `il05_pipeline_manual` and were
+published to Superset: 165,144 real events in Gold, same-hour growth available for
+the second day. The second hour exposed a Silver heap overflow, fixed by upserting only
+new or changed events. Details, timings and memory:
+[Part 4 full-hour validation](part4-full-hour-validation.md). Per-part checks:
+[Part 1](part1-full-hour-validation.md), [Part 2](part2-full-hour-validation.md),
+[Part 3](part3-language-validation.md).
+
 ## Integrated v0.3 - 24 November 2026
 
 Merged the Part 1, Part 2, analytics/ML and Part 4 branches into
@@ -30,8 +41,8 @@ enabled; the full manual DAG exercises exactly the same eleven tasks.
 
 ### What is still needed for the final submission
 
-- Test complete hourly archives and a larger multi-hour dataset. The verified
-  live inputs here were two 100-event samples, not complete archives. Current
+- Test a larger multi-hour dataset. Two complete hours now pass through Airflow
+  ([results](part4-full-hour-validation.md)); a full day has not been tested. Current
   serving export limits are 100,000 rows per table; batch jobs use laptop memory.
 - Set `GITHUB_TOKEN` on the demo machine. With the batched lookups, the same 200
   events drop from 79% to 32.5% `unknown`, and a complete hour reaches 36.55%; see

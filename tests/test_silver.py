@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import unittest
 from pathlib import Path
@@ -122,6 +123,32 @@ class SilverTests(unittest.TestCase):
                 snapshot[row["event_id"]] = row
         self.assertEqual(len(snapshot), 6)
         self.assertEqual(set(snapshot), {"demo-001", "demo-002", "demo-003", "demo-004", "demo-005", "demo-006"})
+
+
+@unittest.skipUnless(importlib.util.find_spec("pyspark") is not None, "pyspark not installed")
+class SilverRescanTests(unittest.TestCase):
+    def test_rescan_upserts_only_new_or_changed_events(self):
+        from pyspark.sql import SparkSession
+        from storage.hudi_io import new_or_changed
+
+        spark = SparkSession.builder.master("local[1]").appName("IL05-silver-rescan-test").getOrCreate()
+        try:
+            parsed = [classify_event(raw) for raw in sample_events()]
+            current = spark.createDataFrame(
+                [(row["event_id"], row["record_order"]) for row in parsed[:4]],
+                ["event_id", "record_order"],
+            )
+            newer = dict(parsed[0], record_order="9999" + parsed[0]["record_order"])
+            winners = spark.createDataFrame(
+                [(row["event_id"], row["record_order"], row["payload_json"]) for row in [newer] + parsed[1:]],
+                ["event_id", "record_order", "payload_json"],
+            )
+            kept = {row.event_id: row.record_order for row in new_or_changed(winners, current).collect()}
+            # demo-002..004 are unchanged replays; demo-001 changed; demo-005/006 are new.
+            self.assertEqual(set(kept), {"demo-001", "demo-005", "demo-006"})
+            self.assertEqual(kept["demo-001"], newer["record_order"])
+        finally:
+            spark.stop()
 
 
 if __name__ == "__main__":
