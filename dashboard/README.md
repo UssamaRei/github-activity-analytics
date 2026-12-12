@@ -4,7 +4,7 @@ Start with `docker compose --profile part4 up --build -d`, then open
 **http://localhost:8088**. Sign in as `student` using the generated password from
 the credentials command in `orchestration/README.md`.
 
-Startup creates the database connection, fourteen datasets, eighteen charts and two
+Startup creates the database connection, sixteen datasets, eighteen charts and two
 dashboards. Restarting updates the same objects; no manual chart setup is required.
 
 ## Two separate dashboards
@@ -20,6 +20,19 @@ dashboards. Restarting updates the same objects; no manual chart setup is requir
 Charts show event totals, hourly activity, repository rankings, languages,
 contributors, groups, repository/language growth and publication provenance.
 Growth compares the same hour one day earlier; missing/zero baselines yield NULL.
+
+How the Gold charts read the data:
+
+- Hourly activity uses bars on a categorical axis: ingested hours can be years apart,
+  and a line would suggest activity between them.
+- The language pie names the 10 busiest languages and sums the rest as `Other`, so
+  its percentages are shares of all events. The grouping is the saved SQL dataset
+  `language_activity_grouped`; Superset does not allow sub-queries in chart SQL.
+- Growth rankings list only baselines of at least 20 events (1 on the demo), so
+  1 -> 30 events (+2900%) does not top the list. The growth views keep every row.
+- Contributor ranking excludes logins ending in `[bot]`; all totals include them.
+  Bots without that suffix (for example `LombiqBot`) are still listed.
+- Repository groups are sorted by events.
 A UTC time filter is included;
 the provenance table stays unfiltered. Repository groups include their snapshot
 time so historical clustering runs can be distinguished.

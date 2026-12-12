@@ -118,6 +118,23 @@ share; skipped repositories are never guessed.
 
 Growth was checked through the SQL views and Superset's chart API, not visually.
 
+## Dashboard review after the full hours
+
+With real full-hour data, five Gold charts were technically correct but misleading.
+All were fixed in `dashboard/bootstrap_superset.py`; the Gold data is unchanged.
+
+| Chart | Problem with full-hour data | Change |
+| --- | --- | --- |
+| Hourly activity | A line joined 2022 and 2025 hours, suggesting a steady decline | Bars on a categorical axis |
+| Activity by language | Top 20 only: `unknown` showed 45.61% instead of 43.42% | Top 10 plus `Other`; `unknown` now 43.42% |
+| Repository / language growth | Led by 1-event baselines (1 -> 30 = +2900%) | Baseline of at least 20 events; top is now e.g. Ruby 402 -> 817 (+103%) |
+| Contributor ranking | Led by `github-actions[bot]` and `dependabot[bot]` | Logins ending in `[bot]` excluded in this chart only |
+| Repository groups | Unsorted; 1-event repositories first | Sorted by events |
+
+All nine Gold and nine demo chart queries were run as saved through Superset's
+chart-data API; `verify_superset.py` still passes with 165,144 events. The demo growth
+tables stay empty because its fixture has no previous-day hour.
+
 ## Limits
 
 - Two complete hours were tested, not a day. Silver still reads all of Bronze

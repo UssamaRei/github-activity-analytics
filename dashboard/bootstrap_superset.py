@@ -9,35 +9,62 @@ def metric(expression, label):
             'hasCustomLabel': True, 'optionName': 'metric_' + label.lower().replace(' ', '_')}
 
 
-def chart_definitions():
+# Growth rankings ignore smaller baselines: otherwise 1 -> 30 events (+2900%) tops the list.
+MIN_GROWTH_BASELINE = 20
+TOP_LANGUAGES = 10
+
+
+def sql_filter(expression):
+    return {'clause': 'WHERE', 'expressionType': 'SQL', 'sqlExpression': expression}
+
+
+def virtual_datasets(schema):
+    """Saved SQL datasets. Superset rejects sub-queries in a chart's custom SQL, not here."""
+    # The top languages by events over all hours keep their name; the rest are summed
+    # as "Other", so the pie's percentages are shares of all events, not of its slices.
+    return {'language_activity_grouped': (
+        "SELECT l.hour_utc, CASE WHEN t.language IS NULL THEN 'Other' ELSE l.language END AS language, "
+        "l.event_count FROM {schema}.language_activity_hourly l LEFT JOIN (SELECT language "
+        "FROM {schema}.language_activity_hourly GROUP BY language ORDER BY SUM(event_count) DESC "
+        "LIMIT {top}) t ON t.language = l.language").format(schema=schema, top=TOP_LANGUAGES)}
+
+
+def chart_definitions(schema):
     events = metric('SUM(event_count)', 'Events')
+    # The 85-event synthetic demo has no baselines that large.
+    baseline = MIN_GROWTH_BASELINE if schema == 'gold' else 1
     return [
         ('Total events', 'repository_activity_hourly', 'big_number_total',
          {'metric': events, 'subheader': 'Events in selected period', 'y_axis_format': ',d'}),
-        ('Hourly activity (UTC)', 'repository_activity_hourly', 'echarts_timeseries_line',
+        # Bars on a categorical axis: ingested hours can be years apart, and a line
+        # would suggest continuous activity between them.
+        ('Hourly activity (UTC)', 'repository_activity_hourly', 'echarts_timeseries_bar',
          {'x_axis': 'hour_utc', 'time_grain_sqla': 'PT1H', 'metrics': [events], 'groupby': [],
-          'rich_tooltip': True, 'show_legend': False, 'x_axis_title': 'UTC hour', 'y_axis_title': 'Events'}),
+          'xAxisForceCategorical': True, 'x_axis_time_format': '%Y-%m-%d %H:00',
+          'show_value': True, 'rich_tooltip': True, 'show_legend': False,
+          'x_axis_title': 'UTC hour (ingested hours only)', 'y_axis_title': 'Events'}),
         ('Repository ranking', 'repository_activity_hourly', 'table',
          {'query_mode': 'aggregate', 'groupby': ['repo_name'], 'metrics': [events],
           'order_desc': True, 'row_limit': 10, 'page_length': 10, 'include_time': False}),
-        ('Activity by language', 'language_activity_hourly', 'pie',
-         {'groupby': ['language'], 'metric': events, 'row_limit': 20,
+        ('Activity by language', 'language_activity_grouped', 'pie',
+         {'groupby': ['language'], 'metric': events, 'row_limit': TOP_LANGUAGES + 1,
           'show_labels': True, 'label_type': 'key_percent', 'show_legend': True}),
+        # Totals elsewhere include bot accounts; this ranking is about people.
         ('Contributor ranking', 'contributor_activity_hourly', 'table',
          {'query_mode': 'aggregate', 'groupby': ['actor_login'], 'metrics': [events],
-          'order_desc': True, 'row_limit': 20, 'page_length': 10, 'include_time': False}),
+          'order_desc': True, 'row_limit': 20, 'page_length': 10, 'include_time': False,
+          'adhoc_filters': [sql_filter("actor_login NOT LIKE '%[bot]'")]}),
         ('Repository groups', 'repository_clusters', 'table',
          {'query_mode': 'raw', 'all_columns': ['snapshot_utc', 'repo_name', 'cluster_id', 'event_count', 'active_contributors'],
-          'row_limit': 100, 'page_length': 10}),
+          'row_limit': 100, 'page_length': 10, 'order_by_cols': ['["event_count", false]']}),
         ('Repository growth vs yesterday', 'repository_growth_hourly', 'table',
          {'query_mode': 'raw', 'all_columns': ['hour_utc', 'repo_name', 'event_count', 'previous_event_count', 'growth_pct'],
           'row_limit': 20, 'page_length': 10, 'order_by_cols': ['["growth_pct", false]'],
-          'adhoc_filters': [{'clause': 'WHERE', 'expressionType': 'SQL', 'sqlExpression': 'previous_event_count > 0'}]}),
+          'adhoc_filters': [sql_filter('previous_event_count >= {}'.format(baseline))]}),
         ('Language growth vs yesterday', 'language_growth_hourly', 'table',
          {'query_mode': 'raw', 'all_columns': ['hour_utc', 'language', 'event_count', 'previous_event_count', 'growth_pct'],
           'row_limit': 20, 'page_length': 10, 'order_by_cols': ['["growth_pct", false]'],
-          'adhoc_filters': [{'clause': 'WHERE', 'expressionType': 'SQL',
-                            'sqlExpression': "previous_event_count > 0 AND language <> 'unknown'"}]}),
+          'adhoc_filters': [sql_filter("previous_event_count >= {} AND language <> 'unknown'".format(baseline))]}),
         ('Publication status', 'publication', 'table',
          {'query_mode': 'raw', 'all_columns': ['source_mode', 'source_snapshot', 'loaded_at', 'row_count'],
           'row_limit': 1, 'page_length': 1}),
@@ -49,8 +76,10 @@ def layout(charts, schema):
               'They demonstrate the dashboard and are not GitHub or trained KMeans results.' if schema == 'demo' else
               '**GOLD RESULTS.** Only validated exports of the Hudi Gold tables appear here. '
               'Coverage is limited to ingested samples/hours. '
-              'Growth compares the same UTC hour yesterday; a missing baseline is unavailable. '
-              'Check Publication status for the source and load time.')
+              'Growth compares the same UTC hour yesterday; a missing baseline is unavailable, and growth '
+              'rankings only list baselines of at least {} events. '
+              'Contributor ranking excludes `[bot]` accounts; all totals include them. '
+              'Check Publication status for the source and load time.'.format(MIN_GROWTH_BASELINE))
     result = {
         'DASHBOARD_VERSION_KEY': 'v2',
         'ROOT_ID': {'id': 'ROOT_ID', 'type': 'ROOT', 'children': ['GRID_ID']},
@@ -102,18 +131,21 @@ def main():
         db.session.commit()
         for schema in ('demo', 'gold'):
             datasets = {}
-            for name in list(TABLES) + ['repository_growth_hourly', 'language_growth_hourly', 'publication']:
+            virtual = virtual_datasets(schema)
+            for name in list(TABLES) + ['repository_growth_hourly', 'language_growth_hourly', 'publication'] + list(virtual):
                 dataset = db.session.query(SqlaTable).filter_by(database_id=database.id, schema=schema, table_name=name).one_or_none()
                 if dataset is None:
                     dataset = SqlaTable(table_name=name, schema=schema, database=database, owners=[admin])
                     db.session.add(dataset)
                     db.session.commit()
+                if name in virtual:
+                    dataset.sql = virtual[name]
                 dataset.main_dttm_col = TABLES[name]['time'] if name in TABLES else 'loaded_at' if name == 'publication' else 'hour_utc'
                 dataset.fetch_metadata()
                 db.session.commit()
                 datasets[name] = dataset
             charts = []
-            for title, table, kind, settings in chart_definitions():
+            for title, table, kind, settings in chart_definitions(schema):
                 dataset_id = datasets[table].id
                 datetime_column = datasets[table].main_dttm_col
                 name = '{} / {}'.format(schema.upper(), title)
