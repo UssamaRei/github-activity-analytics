@@ -33,10 +33,9 @@ enabled; the full manual DAG exercises exactly the same eleven tasks.
 - Test complete hourly archives and a larger multi-hour dataset. The verified
   live inputs here were two 100-event samples, not complete archives. Current
   serving export limits are 100,000 rows per table; batch jobs use laptop memory.
-- Improve language coverage. 158 of 200 sampled events (79%) remain `unknown`
-  because metadata is missing or not yet fetched. The default API budget is 30
-  lookups per run; optional `GITHUB_TOKEN` forwarding and cache backfill are
-  supported. More recent repositories can also improve metadata availability.
+- Set `GITHUB_TOKEN` on the demo machine. With the batched lookups, the same 200
+  events drop from 79% to 32.5% `unknown`, and a complete hour reaches 36.55%; see
+  [Part 3 validation](part3-language-validation.md).
 - Verify/finalize the cahier des charges PDF, write the final results-based report
   and slides, and rehearse startup, automatic scheduling and each member's demo.
   These are submission requirements from the original workbook (Guide general,

@@ -65,10 +65,12 @@ Language metadata is cached in the runtime volume; failed/missing lookups remain
 `unknown`. KMeans saves settings and its fitted model. It requires at least three
 repositories with more than one distinct activity profile.
 
-The default language job attempts at most 30 API requests per run. For better
-coverage, provide `GITHUB_TOKEN` in an uncommitted local `.env` and raise
-`--max-requests` in `orchestration/job_config.json`. Unknown categories remain
-in activity totals but do not count as named growing languages.
+For good language coverage, provide `GITHUB_TOKEN` in an uncommitted local `.env`:
+one request then covers 100 repositories, so the default budget of 500 requests
+reaches 50,000 repositories. Without it GitHub allows 60 lookups per hour. Each run
+writes why languages are unknown to `data/runtime/reports/language_coverage.json`
+([results](docs/part3-language-validation.md)). Unknown categories remain in
+activity totals but do not count as named growing languages.
 
 Superset uses a read-only PostgreSQL copy of four validated Hudi Gold tables.
 Publication is one transaction; failure preserves the previous published snapshot.
