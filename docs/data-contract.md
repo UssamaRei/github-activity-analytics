@@ -174,10 +174,24 @@ rounded to 2 decimals, where `previous_event_count` is the value for the **same 
 and same UTC hour one day earlier**. Null when that earlier row does not exist (the
 hour may not have been ingested) or is 0.
 
-**Language enrichment:** `GET https://api.github.com/repos/{repo_name}` -> `language`,
-cached in `data/cache/repo_languages.json` (git-ignored). 404/451 or a null language
-are cached as unknown; temporary failures (rate limit, network, 5xx) are not cached
-and are retried on the next run.
+**Language enrichment:** sources in order: (1) `pull_request.base.repo.language`
+inside pull-request events, when `full_name` matches the event's repository (latest
+event wins); (2) the local cache; (3) the GitHub API, busiest repositories first:
+GraphQL `primaryLanguage` in batches of 100 with `GITHUB_TOKEN`, otherwise
+`GET /repos/{repo_name}`. API values describe the repository at lookup time, not at
+event time. Each unknown has one reason in the run's coverage report:
+
+| Outcome | Meaning | Cached |
+| --- | --- | --- |
+| `event_payload` | known from a pull-request event | no, read again from Silver |
+| `found` | known from the API | yes |
+| `no_language` | repository exists, GitHub detects no language | 30 days |
+| `not_found` | deleted, private, blocked or invalid name | 30 days |
+| `failed` | temporary API error | no, retried next run |
+| `skipped` | never asked: request/time budget, rate limit or offline | no |
+
+The last four are stored as `unknown` in Gold. Cache entries hold `status`,
+`language` and `fetched_at`; older entries without `status` and language are asked again.
 
 ## Integrated snapshot and serving behavior
 

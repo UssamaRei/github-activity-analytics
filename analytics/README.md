@@ -55,7 +55,9 @@ the same hour has finished.
 
 Defaults: `--silver hdfs://namenode:9000/lake/silver/github_events`,
 `--output hdfs://namenode:9000/lake/gold`. Language job options: `--offline` (cache
-only), `--max-requests 500` (API calls per run), `--cache /opt/project/data/runtime/cache/repo_languages.json`.
+only), `--max-requests 500` (API requests per run; 100 repositories each with a token,
+else 1), `--max-seconds 480`, `--cache /opt/project/data/runtime/cache/repo_languages.json`,
+`--report FILE` (JSON coverage breakdown).
 Clustering options: `--k N` forces K, `--max-k 6`, `--model-path hdfs://...` saves the
 fitted pipeline.
 
@@ -83,10 +85,10 @@ for Part 4 to add, so edits to the shared `docker-compose.yml` stay coordinated.
   because quiet hours have no row). Null when there is no earlier row or it was 0.
 - **Rankings** use `rank()`: ties share a rank (1, 1, 3).
 - **Language** comes only from GitHub metadata; missing -> `unknown`, never guessed.
-  Temporary API failures are not cached so they are retried. Lookups go to the
-  busiest repositories first and stop at a rate limit; each run prints language
-  coverage (share of events with a known language). Set `GITHUB_TOKEN` (5,000
-  lookups/hour instead of 60) and a larger `--max-requests` for real data.
+  Pull-request events already carry it; the cache and the API fill the rest, busiest
+  repositories first. Every run reports why each remaining language is unknown
+  (`no_language`, `not_found`, `failed`, `skipped`), so a budget problem is never
+  mistaken for missing metadata. See [results](../docs/part3-language-validation.md).
 - **KMeans features** are `log1p` counts + event-type shares, standardized; K chosen
   by silhouette (seed 42). Labels are generated from each cluster's mean features
   relative to the overall mean, and saved in the settings JSON.
