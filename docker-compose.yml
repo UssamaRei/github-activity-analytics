@@ -115,6 +115,7 @@ services:
       KAFKA_TOPIC: github_events
       BRONZE_PATH: hdfs://namenode:9000/lake/bronze/github_events
       CHECKPOINT_PATH: hdfs://namenode:9000/checkpoints/github_events_bronze
+      BRONZE_MAX_OFFSETS_PER_TRIGGER: ${BRONZE_MAX_OFFSETS_PER_TRIGGER:-10000}
       HADOOP_USER_NAME: github
       SPARK_LOCAL_IP: 0.0.0.0
     depends_on:
