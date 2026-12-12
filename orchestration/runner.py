@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import os
+import shutil
 import subprocess
 import threading
 import time
@@ -153,6 +154,10 @@ def execute_spark(script, arguments, log):
 
 def export_gold(payload):
     output = run_folder(payload) / 'gold-export'
+    # Always export the current Hudi Gold. Clearing a run's analytics tasks rebuilds
+    # Gold, and reusing this run's earlier export would republish stale tables.
+    if output.exists():
+        shutil.rmtree(output)
     execute_spark(ROOT / 'dashboard/export_gold.py', ['--output', str(output)], run_folder(payload) / 'export.log')
     from dashboard.serving import load_export
     tables, snapshot = load_export(output)

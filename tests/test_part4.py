@@ -142,6 +142,25 @@ class BronzeHandoffTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'inside the project'):
                 runner.preflight()
 
+    def test_rerun_exports_current_gold_instead_of_reusing_old_export(self):
+        seen = []
+
+        def fake_spark(script, arguments, log):
+            output = Path(arguments[arguments.index('--output') + 1])
+            seen.append(output.exists())  # The exporter must start without the old export.
+            output.mkdir()
+            (output / 'manifest.json').write_text('new', encoding='utf-8')
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(runner, 'RUNTIME', Path(folder)), \
+             patch.object(runner, 'execute_spark', side_effect=fake_spark), \
+             patch('dashboard.serving.load_export', return_value=({'t': [1]}, 'snapshot')):
+            old = runner.run_folder({'run_id': 'cleared-run'}) / 'gold-export'
+            old.mkdir()
+            (old / 'manifest.json').write_text('stale', encoding='utf-8')
+            runner.export_gold({'run_id': 'cleared-run'})
+            self.assertEqual(seen, [False])
+            self.assertEqual((old / 'manifest.json').read_text(encoding='utf-8'), 'new')
+
 
 if __name__ == '__main__':
     unittest.main()

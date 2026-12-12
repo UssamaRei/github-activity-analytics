@@ -90,23 +90,28 @@ publication reused), Silver succeeded in 135.8 s and wrote only the 84,254 new e
 `data/runtime/reports/language_coverage.json`, saved after each run. The report covers
 every hour in Silver, not only the new one.
 
-| Outcome (events / repositories) | Run 1 | Run 2 |
-| --- | --- | --- |
-| From pull-request events | 21,406 / 2,546 | 32,023 / 3,966 |
-| Found by the API | 26,127 / 8,802 | 61,411 / 18,093 |
-| No language | 13,693 / 2,320 | 26,688 / 4,153 |
-| Not found | 14,046 / 3,217 | 35,326 / 6,513 |
-| Failed | 0 | 0 |
-| Skipped | 5,618 / 5,618 | 9,696 / 9,696 |
-| GraphQL requests | 143 | 145 |
-| **Unknown events** | **41.24%** | **43.42%** |
+| Outcome (events / repositories) | Run 1 | Run 2 | Run 2, language step rerun |
+| --- | --- | --- | --- |
+| From pull-request events | 21,406 / 2,546 | 32,023 / 3,966 | 32,023 / 3,966 |
+| Found by the API | 26,127 / 8,802 | 61,411 / 18,093 | 68,541 / 25,223 |
+| No language | 13,693 / 2,320 | 26,688 / 4,153 | 27,748 / 5,213 |
+| Not found | 14,046 / 3,217 | 35,326 / 6,513 | 36,832 / 8,019 |
+| Failed | 0 | 0 | 0 |
+| Skipped | 5,618 / 5,618 | 9,696 / 9,696 | **0** |
+| GraphQL requests | 143 | 145 | 97 |
+| **Unknown events** | **41.24%** | **43.42%** | **39.11%** |
 
-This is the first run of the authenticated GraphQL path inside Docker: 288 requests,
-none failed. Both runs stopped at the job's 480 s time budget, not the 500-request
-budget, so the least active repositories (one event each) were `skipped`. Run 2 had
-roughly twice the repositories and did not catch up from the cache. Part 3's 36.55%
-needed two lookup runs for one hour. Further runs resume from the cache and lower the
-share; skipped repositories are never guessed.
+This is the first run of the authenticated GraphQL path inside Docker: 385 requests,
+none failed. Runs 1 and 2 stopped at the job's 480 s time budget, not the 500-request
+budget, so the least active repositories (one event each) were `skipped`; run 2 had
+roughly twice the repositories. Clearing run 2's `build_language_gold` and the tasks
+after it (same hour, nothing downloaded or published again) resumed from the cache and
+answered every remaining repository in 397 s.
+
+The remaining 39.11% unknown is GitHub's answer, not missing lookups: 22.3% of events
+belong to repositories deleted or made private since January 2022 (`not_found`) and
+16.8% to repositories where GitHub detects no language (`no_language`). A recent hour
+would have fewer deleted repositories. Nothing is guessed.
 
 ## Serving checks
 
@@ -117,6 +122,16 @@ share; skipped repositories are never guessed.
 | Growth for 2022-01-02 03:00 | 5,951 of 25,869 repositories have a growth value (the rest had no activity the day before, so NULL); e.g. Python 5,050 -> 9,652 events (+91.13%), JavaScript 11,938 -> 6,376 (-46.59%) |
 
 Growth was checked through the SQL views and Superset's chart API, not visually.
+
+## Problem found and fixed: a rerun republished the old export
+
+The language rerun rebuilt Hudi Gold, but SQL still showed 43.42% unknown. The runner
+kept one export per run, and `export_gold.py` reuses a completed export ("A completed
+export already exists for this run"), so clearing a run's analytics tasks republished
+the tables exported before the rerun. The runner now removes the run's previous export
+before exporting (`orchestration/runner.py`, with a unit test). After the fix the
+export was written again and SQL shows 39.11% unknown, matching the coverage report.
+Final publication: snapshot `2c10c9a4...`, 124,023 rows, 423 language rows.
 
 ## Dashboard review after the full hours
 
