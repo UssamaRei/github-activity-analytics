@@ -4,7 +4,7 @@ Start with `docker compose --profile part4 up --build -d`, then open
 **http://localhost:8088**. Sign in as `student` using the generated password from
 the credentials command in `orchestration/README.md`.
 
-Startup creates the database connection, sixteen datasets, eighteen charts and two
+Startup creates the database connection, eighteen datasets, eighteen charts and two
 dashboards. Restarting updates the same objects; no manual chart setup is required.
 
 ## Two separate dashboards
@@ -24,7 +24,9 @@ Growth compares the same hour one day earlier; missing/zero baselines yield NULL
 How the Gold charts read the data:
 
 - Hourly activity uses bars on a categorical axis: ingested hours can be years apart,
-  and a line would suggest activity between them.
+  and a line would suggest activity between them. The axis reads the hour as text from
+  the saved SQL dataset `hourly_activity_labeled`; forcing the time column categorical
+  made Superset 6.1 label every bar `NaN`.
 - The language pie names the 10 busiest languages and sums the rest as `Other`, so
   its percentages are shares of all events. The grouping is the saved SQL dataset
   `language_activity_grouped`; Superset does not allow sub-queries in chart SQL.

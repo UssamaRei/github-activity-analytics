@@ -140,7 +140,7 @@ All were fixed in `dashboard/bootstrap_superset.py`; the Gold data is unchanged.
 
 | Chart | Problem with full-hour data | Change |
 | --- | --- | --- |
-| Hourly activity | A line joined 2022 and 2025 hours, suggesting a steady decline | Bars on a categorical axis |
+| Hourly activity | A line joined 2022 and 2025 hours, suggesting a steady decline | Bars on a categorical axis, labelled by an hour text column (the first version showed `NaN` labels) |
 | Activity by language | Top 20 only: `unknown` showed 45.61% instead of 43.42% | Top 10 plus `Other`; `unknown` now 43.42% |
 | Repository / language growth | Led by 1-event baselines (1 -> 30 = +2900%) | Baseline of at least 20 events; top is now e.g. Ruby 402 -> 817 (+103%) |
 | Contributor ranking | Led by `github-actions[bot]` and `dependabot[bot]` | Logins ending in `[bot]` excluded in this chart only |

@@ -26,7 +26,12 @@ def virtual_datasets(schema):
         "SELECT l.hour_utc, CASE WHEN t.language IS NULL THEN 'Other' ELSE l.language END AS language, "
         "l.event_count FROM {schema}.language_activity_hourly l LEFT JOIN (SELECT language "
         "FROM {schema}.language_activity_hourly GROUP BY language ORDER BY SUM(event_count) DESC "
-        "LIMIT {top}) t ON t.language = l.language").format(schema=schema, top=TOP_LANGUAGES)}
+        "LIMIT {top}) t ON t.language = l.language").format(schema=schema, top=TOP_LANGUAGES),
+        # The hour as text for a categorical axis. Forcing a time column categorical in
+        # Superset 6.1 hands the formatter strings and draws "NaN" labels.
+        'hourly_activity_labeled': (
+        "SELECT hour_utc, to_char(hour_utc, 'YYYY-MM-DD HH24:00') AS hour_label, event_count "
+        "FROM {schema}.repository_activity_hourly").format(schema=schema)}
 
 
 def chart_definitions(schema):
@@ -38,10 +43,10 @@ def chart_definitions(schema):
          {'metric': events, 'subheader': 'Events in selected period', 'y_axis_format': ',d'}),
         # Bars on a categorical axis: ingested hours can be years apart, and a line
         # would suggest continuous activity between them.
-        ('Hourly activity (UTC)', 'repository_activity_hourly', 'echarts_timeseries_bar',
-         {'x_axis': 'hour_utc', 'time_grain_sqla': 'PT1H', 'metrics': [events], 'groupby': [],
-          'xAxisForceCategorical': True, 'x_axis_time_format': '%Y-%m-%d %H:00',
-          'show_value': True, 'rich_tooltip': True, 'show_legend': False,
+        ('Hourly activity (UTC)', 'hourly_activity_labeled', 'echarts_timeseries_bar',
+         {'x_axis': 'hour_label', 'metrics': [events], 'groupby': [],
+          'x_axis_sort': 'hour_label', 'x_axis_sort_asc': True, 'show_value': True,
+          'xAxisLabelInterval': 0, 'x_axis_title_margin': 30, 'rich_tooltip': True, 'show_legend': False,
           'x_axis_title': 'UTC hour (ingested hours only)', 'y_axis_title': 'Events'}),
         ('Repository ranking', 'repository_activity_hourly', 'table',
          {'query_mode': 'aggregate', 'groupby': ['repo_name'], 'metrics': [events],
